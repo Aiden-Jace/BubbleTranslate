@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, QEventLoop, QPoint, QRect, QTimer, Qt
-from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication
 
 from src.core.screenshot import CaptureService, _CaptureWorker, _wait_for_desktop
@@ -285,6 +285,42 @@ class CapturePerformanceTests(unittest.TestCase):
         self.assertEqual(crops[0].getpixel((0, 0)), (20, 30, 100))
         self.assertEqual(crops[0].getpixel((4, 2)), (100, 90, 100))
         overlay.close()
+
+    def test_drag_repaints_changed_pixels_without_repainting_selection_interior(self):
+        overlay = CaptureOverlay()
+        self.addCleanup(overlay.close)
+        overlay.resize(900, 700)
+        frame = QPixmap(900, 700)
+        frame.fill(QColor("white"))
+        overlay.set_data(frame, 1.0)
+        overlay.selection_start = QPoint(100, 100)
+
+        def render():
+            result = QPixmap(overlay.size())
+            overlay.render(result)
+            return result
+
+        previous = render()
+        for position in (QPoint(800, 600), QPoint(810, 610), QPoint(700, 500), QPoint(50, 50)):
+            with self.subTest(position=position):
+                event = Mock()
+                event.buttons.return_value = Qt.LeftButton
+                event.pos.return_value = position
+                with patch.object(overlay, "update") as update:
+                    overlay.mouseMoveEvent(event)
+                dirty = update.call_args.args[0]
+                current = render()
+                # Simulate updating only the dirty region. It must match a full redraw.
+                partial = previous.copy()
+                painter = QPainter(partial)
+                painter.setClipRegion(dirty)
+                painter.drawPixmap(0, 0, current)
+                painter.end()
+                self.assertEqual(partial.toImage(), current.toImage())
+                if position == QPoint(810, 610):
+                    self.assertFalse(dirty.contains(QPoint(200, 200)))
+                    self.assertTrue(dirty.contains(QPoint(805, 500)))
+                previous = current
 
     def test_stream_merges_chunks_and_final_result_cancels_pending_refresh(self):
         app = Mock()

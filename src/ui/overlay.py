@@ -1,6 +1,6 @@
 from PySide6.QtWidgets import QWidget
 from PySide6.QtCore import Qt, QRect, QPoint, Signal
-from PySide6.QtGui import QPainter, QPen, QColor, QFont, QImage, QKeyEvent
+from PySide6.QtGui import QPainter, QPen, QColor, QFont, QFontMetrics, QImage, QKeyEvent, QRegion
 from PIL import Image
 import sys
 
@@ -47,7 +47,11 @@ class CaptureOverlay(QWidget):
         self.drag_threshold = 3
         self.persisted_rect = None
         self._hint_font = QFont()
-        self._hint_font.setFamilies(["Microsoft YaHei", "PingFang SC", "Segoe UI", "Arial"])
+        # 不把其他平台的字体放入候选列表，避免首次绘制时扫描字体回退。
+        if sys.platform == "win32":
+            self._hint_font.setFamily("Microsoft YaHei")
+        elif sys.platform == "darwin":
+            self._hint_font.setFamily("PingFang SC")
         self._hint_font.setPointSize(11)
         self._hint_font.setBold(True)
 
@@ -62,6 +66,7 @@ class CaptureOverlay(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
+        painter.setFont(self._hint_font)
         if self.pixmap:
             painter.drawPixmap(self.rect(), self.pixmap)
         else:
@@ -83,8 +88,16 @@ class CaptureOverlay(QWidget):
             painter.drawRect(self.persisted_rect)
 
         painter.setPen(Qt.white)
-        painter.setFont(self._hint_font)
         painter.drawText(self.rect().adjusted(25, 25, -25, -25), Qt.AlignLeft | Qt.AlignTop, "左键框选翻译，双击右键或 Esc 退出翻译")
+
+    def _selection_decoration_region(self, rect):
+        # 边框和居中的提示会随选框移动；内部其余重叠部分的像素无需重画。
+        border = QRegion(rect.adjusted(-3, -3, 3, 3)).subtracted(
+            QRegion(rect.adjusted(3, 3, -3, -3))
+        )
+        label = QFontMetrics(self._hint_font).boundingRect("松开翻译")
+        label.moveCenter(rect.center())
+        return border.united(QRegion(label.adjusted(-3, -3, 3, 3)))
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -112,7 +125,10 @@ class CaptureOverlay(QWidget):
                 self.is_selecting = True
                 self.selection_current = pos
                 new_rect = QRect(self.selection_start, self.selection_current).normalized()
-                self.update(old_rect.united(new_rect).adjusted(-3, -3, 3, 3))
+                dirty = QRegion(old_rect).xored(QRegion(new_rect))
+                dirty |= self._selection_decoration_region(old_rect)
+                dirty |= self._selection_decoration_region(new_rect)
+                self.update(dirty)
             event.accept()
 
     def mouseReleaseEvent(self, event):
